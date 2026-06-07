@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Лучик: Большое приключение</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: #1a1a2e; font-family: 'Segoe UI', sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; min-height: 100vh; overflow: hidden; touch-action: none;
+  }
+  #wrap { position: relative; max-width: 100%; }
+  canvas { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+  #ui {
+    position: absolute; top: 10px; left: 10px; right: 10px;
+    display: flex; justify-content: space-between;
+    font-size: 22px; color: #fff; text-shadow: 2px 2px 0 #ff7a00;
+    pointer-events: none; z-index: 5;
+  }
+  .panel {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%,-50%);
+    background: #fff; border: 5px solid #ff7a00; border-radius: 20px;
+    padding: 25px; text-align: center; z-index: 20; width: 300px;
+  }
+  .panel h1, .panel h2 { color: #ff7a00; margin-top: 0; }
+  .panel button {
+    display: block; width: 100%; margin: 8px 0; padding: 14px;
+    font-size: 18px; cursor: pointer; border: 2px solid #ff7a00;
+    background: #fff; color: #ff7a00; border-radius: 12px;
+  }
+  .panel button:hover { background: #ff7a00; color: #fff; }
+  #quiz { display: none; }
+  #touch { position: absolute; bottom: 15px; left: 0; right: 0;
+    display: none; justify-content: space-between; padding: 0 15px; z-index: 8; }
+  .tbtn {
+    width: 70px; height: 70px; border-radius: 50%;
+    background: rgba(255,122,0,0.7); color:#fff; font-size: 30px;
+    border: 3px solid #fff; display: flex; align-items: center; justify-content: center;
+    user-select: none;
+  }
+  #leftRight { display: flex; gap: 12px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="ui">
+    <span>⭐ <b id="score">0</b></span>
+    <span id="levelName">Уровень 1</span>
+    <span>❤️ <b id="lives">3</b></span>
+  </div>
+
+  <div id="start" class="panel">
+    <h1>🌞 Лучик</h1>
+    <p>Математическое приключение!</p>
+    <p>← → бег &nbsp; | &nbsp; ↑/Пробел прыжок</p>
+    <button onclick="startGame()">ИГРАТЬ</button>
+  </div>
+
+  <div id="quiz" class="panel">
+    <h2 id="quizQ"></h2>
+    <div id="quizA"></div>
+  </div>
+
+  <canvas id="game" width="800" height="450"></canvas>
+
+  <div id="touch">
+    <div id="leftRight">
+      <div class="tbtn" id="btnLeft">◀</div>
+      <div class="tbtn" id="btnRight">▶</div>
+    </div>
+    <div class="tbtn" id="btnJump">▲</div>
+  </div>
+</div>
+
+<script>
+// ===================== ОСНОВА =====================
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = 800, H = 450;
+
+// ===== НАСТРОЙКА ОТРИСОВКИ ЛУЧИКА =====
+const FOOT_OFFSET = 12; // опустить картинку, чтобы ноги стояли на платформе
+
+// ===== ЗАГРУЗКА КАДРОВ ЛУЧИКА =====
+function loadImg(src){ const i=new Image(); i.src=src; return i; }
+const fallback = loadImg("luchik.png");
+const sprites = {
+  stand: loadImg("luchik_stand.png"),
+  walk1: loadImg("luchik_walk1.png"),
+  walk2: loadImg("luchik_walk2.png"),
+  jump:  loadImg("luchik_jump.png"),
+};
+function pic(img){ return (img && img.complete && img.naturalWidth) ? img : fallback; }
+
+// ===================== ЗВУК =====================
+const AC = new (window.AudioContext || window.webkitAudioContext)();
+function beep(freq, dur, type="square", vol=0.08) {
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.value = freq;
+  o.connect(g); g.connect(AC.destination);
+  g.gain.setValueAtTime(vol, AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+  o.start(); o.stop(AC.currentTime + dur);
+}
+const sndJump  = () => beep(500,0.15);
+const sndCoin  = () => { beep(800,0.1); setTimeout(()=>beep(1200,0.1),80); };
+const sndRight = () => { beep(600,0.1); setTimeout(()=>beep(900,0.15),100); };
+const sndWrong = () => beep(150,0.3,"sawtooth");
+const sndStomp = () => beep(300,0.2,"sawtooth");
+
+let musicOn = false;
+const melody = [523,587,659,698,659,587,523,440,494,523,587,494];
+let mIndex = 0;
+function playMusic() {
+  if (!musicOn) return;
+  beep(melody[mIndex], 0.22, "triangle", 0.04);
+  mIndex = (mIndex+1) % melody.length;
+  setTimeout(playMusic, 300);
+}
+
+// ===================== ИГРОК =====================
+const player = {
+  x:50, y:260, w:90, h:90, vx:0, vy:0,
+  speed:3.5, jump:13, onGround:false, face:1,
+  squash:1, stretch:1, animTime:0
+};
+const gravity = 0.5;
+
+// ===================== УРОВНИ =====================
+const levels = [
+  {
+    name:"Уровень 1: Сложение", op:"+", bg:"#87CEEB",
+    platforms:[
+      {x:0,y:400,w:1600,h:50},
+      {x:250,y:320,w:120,h:20},
+      {x:480,y:260,w:120,h:20},
+      {x:750,y:330,w:120,h:20},
+      {x:1000,y:280,w:120,h:20},
+      {x:1250,y:330,w:120,h:20},
+    ],
+    coins:[{x:290,y:285},{x:520,y:225},{x:1040,y:245},{x:1300,y:295}],
+    enemies:[{x:600,y:355,minX:550,maxX:720,dir:1},
+             {x:1100,y:355,minX:1000,maxX:1250,dir:-1}],
+    block:{x:1450,y:330}
+  },
+  {
+    name:"Уровень 2: Вычитание", op:"-", bg:"#f7b267",
+    platforms:[
+      {x:0,y:400,w:1700,h:50},
+      {x:200,y:300,w:100,h:20},
+      {x:400,y:240,w:100,h:20},
+      {x:650,y:300,w:100,h:20},
+      {x:900,y:240,w:120,h:20},
+      {x:1200,y:320,w:120,h:20},
+    ],
+    coins:[{x:240,y:265},{x:440,y:205},{x:940,y:205},{x:1250,y:285}],
+    enemies:[{x:500,y:355,minX:400,maxX:650,dir:1},
+             {x:1000,y:355,minX:850,maxX:1150,dir:1}],
+    block:{x:1550,y:330}
+  },
+  {
+    name:"Уровень 3: Умножение", op:"*", bg:"#b298dc",
+    platforms:[
+      {x:0,y:400,w:1800,h:50},
+      {x:300,y:320,w:100,h:20},
+      {x:550,y:250,w:100,h:20},
+      {x:800,y:320,w:100,h:20},
+      {x:1050,y:250,w:100,h:20},
+      {x:1350,y:320,w:120,h:20},
+    ],
+    coins:[{x:340,y:285},{x:590,y:215},{x:1090,y:215},{x:1400,y:285}],
+    enemies:[{x:700,y:355,minX:600,maxX:850,dir:1},
+             {x:1150,y:355,minX:1050,maxX:1350,dir:-1},
+             {x:400,y:355,minX:250,maxX:500,dir:1}],
+    block:{x:1650,y:330}
+  }
+];
+
+let levelIndex = 0;
+let level, platforms, coins, enemies, block;
+let cameraX = 0;
+let score = 0, lives = 3;
+let keys = {}, running = false, quizActive = false;
+
+function loadLevel(i) {
+  level = levels[i];
+  platforms = JSON.parse(JSON.stringify(level.platforms));
+  coins = level.coins.map(c => ({...c, taken:false}));
+  enemies = level.enemies.map(e => ({...e, alive:true, w:55, h:55}));
+  block = {...level.block, w:55, h:55, solved:false};
+  player.x = 50; player.y = 260; player.vy = 0; player.vx = 0;
+  cameraX = 0;
+  document.getElementById("levelName").textContent = level.name;
+}
+
+// ===================== УПРАВЛЕНИЕ =====================
+document.addEventListener("keydown", e => keys[e.code]=true);
+document.addEventListener("keyup",   e => keys[e.code]=false);
+function bindTouch(id, code) {
+  const el = document.getElementById(id);
+  const on  = e => { e.preventDefault(); keys[code]=true; };
+  const off = e => { e.preventDefault(); keys[code]=false; };
+  el.addEventListener("touchstart", on); el.addEventListener("touchend", off);
+  el.addEventListener("mousedown", on);  el.addEventListener("mouseup", off);
+}
+bindTouch("btnLeft","ArrowLeft");
+bindTouch("btnRight","ArrowRight");
+bindTouch("btnJump","Space");
+if ('ontouchstart' in window) document.getElementById("touch").style.display="flex";
+
+// ===================== ПРИМЕРЫ =====================
+function rnd(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
+function makeQuestion() {
+  let a,b,correct;
+  if (level.op==="+") { a=rnd(1,20); b=rnd(1,20); correct=a+b; }
+  else if (level.op==="-") { a=rnd(5,20); b=rnd(1,a); correct=a-b; }
+  else { a=rnd(2,9); b=rnd(2,9); correct=a*b; }
+  const sym = level.op==="*" ? "×" : level.op;
+  const opts = [correct, correct+rnd(1,3), correct-rnd(1,3)].sort(()=>Math.random()-0.5);
+  return {text:`${a} ${sym} ${b} = ?`, correct, opts};
+}
+function openQuiz() {
+  quizActive = true;
+  const q = makeQuestion();
+  document.getElementById("quizQ").textContent = q.text;
+  const box = document.getElementById("quizA"); box.innerHTML="";
+  q.opts.forEach(opt=>{
+    const btn = document.createElement("button");
+    btn.textContent = opt;
+    btn.onclick = () => {
+      if (opt===q.correct) { sndRight(); block.solved=true; closeQuiz(); }
+      else { sndWrong(); lives--; updateUI(); closeQuiz(); if (lives<=0) gameOver(); }
+    };
+    box.appendChild(btn);
+  });
+  document.getElementById("quiz").style.display="block";
+}
+function closeQuiz(){ document.getElementById("quiz").style.display="none"; quizActive=false; }
+
+// ===================== ОБНОВЛЕНИЕ =====================
+function update() {
+  if (quizActive) return;
+  player.animTime += 0.15;
+
+  // Плавное ускорение и торможение
+  const accel = 0.6, friction = 0.8;
+  if (keys["ArrowLeft"])  { player.vx -= accel; player.face=-1; }
+  else if (keys["ArrowRight"]) { player.vx += accel; player.face=1; }
+  else { player.vx *= friction; }
+  if (player.vx >  player.speed) player.vx =  player.speed;
+  if (player.vx < -player.speed) player.vx = -player.speed;
+  if (Math.abs(player.vx) < 0.1) player.vx = 0;
+
+  if ((keys["Space"]||keys["ArrowUp"]) && player.onGround) {
+    player.vy=-player.jump; player.onGround=false; sndJump();
+    player.stretch=1.3; player.squash=0.7;
+  }
+
+  player.vy += gravity;
+  player.x += player.vx;
+  player.y += player.vy;
+  if (player.x<0) player.x=0;
+
+  const wasAir = !player.onGround;
+  player.onGround=false;
+  for (let p of platforms) {
+    if (player.x<p.x+p.w && player.x+player.w>p.x &&
+        player.y+player.h>p.y && player.y+player.h<p.y+p.h+20 &&
+        player.vy>=0) {
+      player.y=p.y-player.h; player.vy=0;
+      if (wasAir){ player.squash=1.3; player.stretch=0.7; }
+      player.onGround=true;
+    }
+  }
+  player.squash += (1-player.squash)*0.2;
+  player.stretch += (1-player.stretch)*0.2;
+
+  if (player.y>H+100) { lives--; updateUI(); resetPlayer(); if(lives<=0) gameOver(); }
+
+  for (let c of coins) {
+    if (!c.taken && player.x<c.x+25 && player.x+player.w>c.x &&
+        player.y<c.y+25 && player.y+player.h>c.y) {
+      c.taken=true; score++; updateUI(); sndCoin();
+    }
+  }
+
+  for (let e of enemies) {
+    if (!e.alive) continue;
+    e.x += e.dir*1.5;
+    if (e.x<e.minX||e.x>e.maxX) e.dir*=-1;
+    if (player.x<e.x+e.w && player.x+player.w>e.x &&
+        player.y<e.y+e.h && player.y+player.h>e.y) {
+      if (player.vy>0 && player.y+player.h < e.y+30) {
+        e.alive=false; player.vy=-9; score++; updateUI(); sndStomp();
+      } else { lives--; updateUI(); resetPlayer(); if(lives<=0) gameOver(); }
+    }
+  }
+
+  if (!block.solved &&
+      player.x<block.x+block.w && player.x+player.w>block.x &&
+      player.y<block.y+block.h && player.y+player.h>block.y) openQuiz();
+  if (block.solved && player.x>block.x+10) nextLevel();
+
+  cameraX = player.x - W/2 + player.w/2;
+  if (cameraX<0) cameraX=0;
+  const maxCam = Math.max(...platforms.map(p=>p.x+p.w)) - W;
+  if (cameraX>maxCam) cameraX=maxCam;
+}
+
+function resetPlayer(){ player.x=Math.max(50,cameraX+50); player.y=150; player.vy=0; player.vx=0; }
+function updateUI(){
+  document.getElementById("score").textContent=score;
+  document.getElementById("lives").textContent=lives;
+}
+
+// ===================== ОТРИСОВКА =====================
+function draw() {
+  ctx.fillStyle = level.bg; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="rgba(255,255,255,0.6)";
+  for (let i=0;i<5;i++){
+    let cx = (i*400 - cameraX*0.3) % 2000; if(cx<0) cx+=2000;
+    drawCloud(cx, 60+i*15);
+  }
+  ctx.save();
+  ctx.translate(-cameraX,0);
+  for (let p of platforms) {
+    ctx.fillStyle="#5d9c3a"; ctx.fillRect(p.x,p.y,p.w,p.h);
+    ctx.fillStyle="#3e7026"; ctx.fillRect(p.x,p.y,p.w,6);
+  }
+  for (let c of coins) if(!c.taken){
+    const bob = Math.sin(player.animTime+c.x)*3;
+    ctx.font="28px serif"; ctx.fillText("⭐",c.x,c.y+24+bob);
+  }
+  for (let e of enemies) if(e.alive){
+    ctx.font="48px serif"; ctx.fillText("👾",e.x,e.y+44);
+  }
+  if(!block.solved){
+    ctx.fillStyle="#ffcc00"; ctx.fillRect(block.x,block.y,block.w,block.h);
+    ctx.fillStyle="#000"; ctx.font="34px serif"; ctx.fillText("?",block.x+18,block.y+40);
+  } else { ctx.font="48px serif"; ctx.fillText("🏁",block.x,block.y+44); }
+  drawLuchik();
+  ctx.restore();
+}
+function drawCloud(x,y){
+  ctx.beginPath();
+  ctx.arc(x,y,20,0,7); ctx.arc(x+22,y,26,0,7); ctx.arc(x+50,y,20,0,7);
+  ctx.fill();
+}
+
+// ===== АНИМИРОВАННЫЙ ЛУЧИК (с раскачкой при беге) =====
+function drawLuchik() {
+  const p = player;
+  ctx.save();
+  const cx = p.x + p.w/2;
+  const cy = p.y + p.h;
+
+  const running = (Math.abs(p.vx) > 0.2 && p.onGround);
+
+  // подпрыгивание вверх-вниз в такт шагам
+  const bob = running ? Math.abs(Math.sin(p.animTime*3))*5 : 0;
+
+  // НАКЛОН туловища вперёд-назад — главный трюк для эффекта бега!
+  const tilt = running ? Math.sin(p.animTime*3) * 0.12 : 0;
+
+  ctx.translate(cx, cy - bob);
+  ctx.rotate(tilt * p.face); // наклоняем в сторону движения
+  ctx.scale(p.face * p.squash, p.stretch);
+
+  // выбор кадра
+  let img;
+  if (!p.onGround) img = sprites.jump;
+  else if (running) img = (Math.floor(p.animTime*4)%2===0) ? sprites.walk1 : sprites.walk2;
+  else img = sprites.stand;
+
+  const ready = pic(img);
+  if (ready.complete && ready.naturalWidth) {
+    ctx.drawImage(ready, -p.w/2, -p.h + FOOT_OFFSET, p.w, p.h);
+  } else {
+    ctx.fillStyle="#ff7a00"; ctx.fillRect(-p.w/2,-p.h+FOOT_OFFSET,p.w,p.h);
+  }
+  ctx.restore();
+}
+
+// ===================== ЦИКЛ И ЗАВЕРШЕНИЕ =====================
+function loop(){ if(!running) return; update(); draw(); requestAnimationFrame(loop); }
+
+function nextLevel(){
+  levelIndex++;
+  if (levelIndex>=levels.length){ win(); return; }
+  loadLevel(levelIndex); sndRight();
+}
+
+function win(){
+  running=false;
+  setTimeout(()=>{
+    alert("🏆 ПОБЕДА! Ты прошёл все уровни! Звёзд собрано: "+score);
+    location.reload();
+  },200);
+}
+
+function gameOver(){
+  running=false;
+  setTimeout(()=>{
+    alert("💔 Игра окончена! Звёзд собрано: "+score);
+    location.reload();
+  },200);
+}
+
+function startGame(){
+  document.getElementById("start").style.display="none";
+  loadLevel(0);
+  running=true; musicOn=true;
+  AC.resume(); playMusic(); loop();
+}
+</script>
+</body>
+</html> 
